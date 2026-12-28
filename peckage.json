@@ -1,0 +1,13 @@
+{
+  "name": "zona-de-fuego-multiplayer",
+  "version": "1.0.0",
+  "description": "Battle Royale 2D multijugador en tiempo real (hasta 50 jugadores)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "socket.io": "^4.7.2"
+  }
+}

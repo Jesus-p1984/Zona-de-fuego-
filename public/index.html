@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Zona de Fuego — Multijugador</title>
+  <script src="/socket.io/socket.io.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; touch-action: none; }
+    body { background: #0f172a; color: #fff; font-family: system-ui, sans-serif; overflow: hidden; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+
+    #hud {
+      position: fixed; top: 10px; left: 10px; right: 10px;
+      display: flex; justify-content: space-between; pointer-events: none;
+      font-size: 14px; font-weight: 700; text-shadow: 0 2px 4px rgba(0,0,0,0.8);
+    }
+    .badge { background: rgba(15,23,42,0.75); padding: 6px 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.15); }
+    #hpBarWrap { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); width: 200px; height: 16px; background: rgba(0,0,0,0.6); border-radius: 8px; overflow: hidden; border: 1px solid rgba(255,255,255,0.3); pointer-events: none; }
+    #hpBar { height: 100%; width: 100%; background: linear-gradient(90deg, #ef4444, #22c55e); transition: width 0.1s; }
+
+    #joyWrap { position: fixed; bottom: 35px; left: 30px; width: 120px; height: 120px; border-radius: 50%; background: rgba(255,255,255,0.12); border: 2px solid rgba(255,255,255,0.25); }
+    #joyKnob { position: absolute; top: 35px; left: 35px; width: 50px; height: 50px; border-radius: 50%; background: rgba(249,115,22,0.85); }
+    #fireBtn {
+      position: fixed; bottom: 45px; right: 30px; width: 85px; height: 85px;
+      border-radius: 50%; background: rgba(239,68,68,0.85); border: 3px solid #fff;
+      color: #fff; font-weight: 900; font-size: 14px; display: flex; align-items: center; justify-content: center;
+      user-select: none; box-shadow: 0 4px 15px rgba(239,68,68,0.5);
+    }
+
+    #deadScreen, #loginScreen {
+      position: fixed; inset: 0; background: rgba(15,23,42,0.9);
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 15px; z-index: 20;
+    }
+    input, button {
+      padding: 12px 20px; border-radius: 10px; border: none; font-size: 16px; font-weight: 700;
+    }
+    input { width: 220px; text-align: center; }
+    button { background: #f97316; color: #fff; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <div id="hud">
+    <div class="badge">👥 <span id="aliveCount">0</span>/50</div>
+    <div class="badge">💀 <span id="killCount">0</span></div>
+  </div>
+  <div id="hpBarWrap"><div id="hpBar"></div></div>
+
+  <div id="joyWrap"><div id="joyKnob"></div></div>
+  <div id="fireBtn">FUEGO</div>
+
+  <div id="loginScreen">
+    <h1 style="color:#f97316; font-size:32px;">ZONA DE FUEGO</h1>
+    <input id="nameInput" placeholder="Tu apodo" maxlength="14" />
+    <button id="playBtn">ENTRAR A LA PARTIDA</button>
+  </div>
+
+  <div id="deadScreen" style="display:none;">
+    <h2 style="color:#ef4444; font-size:28px;">¡ELIMINADO!</h2>
+    <p id="killMsg"></p>
+    <button id="respawnBtn">VOLVER A JUGAR</button>
+  </div>
+
+  <script>
+    const socket = io();
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    let myId = null;
+    let mapSize = 2000;
+    let players = {};
+    let bullets = [];
+    let safeZone = { x: 1000, y: 1000, r: 1300 };
+
+    let camX = 1000, camY = 1000;
+    let myX = 1000, myY = 1000, myAngle = 0;
+    let joy = { active: false, dx: 0, dy: 0, id: null, ox: 0, oy: 0 };
+    let firing = false;
+    let lastShot = 0;
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    document.getElementById('playBtn').onclick = () => {
+      const name = document.getElementById('nameInput').value.trim();
+      if (name) socket.emit('setName', name);
+      document.getElementById('loginScreen').style.display = 'none';
+    };
+
+    document.getElementById('respawnBtn').onclick = () => {
+      socket.emit('respawn');
+      document.getElementById('deadScreen').style.display = 'none';
+    };
+
+    socket.on('init', (data) => {
+      myId = data.id;
+      mapSize = data.mapSize;
+      players = data.players;
+      safeZone = data.safeZone;
+      if (players[myId]) {
+        myX = players[myId].x;
+        myY = players[myId].y;
+      }
+    });
+
+    socket.on('state', (data) => {
+      players = data.players;
+      bullets = data.bullets;
+      safeZone = data.safeZone;
+
+      const alive = Object.values(players).filter(p => p.alive).length;
+      document.getElementById('aliveCount').textContent = alive;
+
+      const me = players[myId];
+      if (me) {
+        document.getElementById('killCount').textContent = me.kills;
+        document.getElementById('hpBar').style.width = `${me.hp}%`;
+        if (!me.alive) {
+          document.getElementById('deadScreen').style.display = 'flex';
+        }
+      }
+    });
+
+    socket.on('playerEliminated', (info) => {
+      if (info.victimId === myId) {
+        document.getElementById('killMsg').textContent = `Te eliminó: ${info.killerName}`;
+      }
+    });
+
+    socket.on('roomFull', (d) => alert(d.message));
+
+    // Controles táctiles (Joystick)
+    const joyWrap = document.getElementById('joyWrap');
+    const joyKnob = document.getElementById('joyKnob');
+
+    joyWrap.addEventListener('touchstart', (e) => {
+      const t = e.changedTouches[0];
+      const rect = joyWrap.getBoundingClientRect();
+      joy.active = true;
+      joy.id = t.identifier;
+      joy.ox = rect.left + rect.width / 2;
+      joy.oy = rect.top + rect.height / 2;
+    });
+
+    joyWrap.addEventListener('touchmove', (e) => {
+      for (const t of e.changedTouches) {
+        if (t.identifier === joy.id) {
+          const dx = t.clientX - joy.ox;
+          const dy = t.clientY - joy.oy;
+          const dist = Math.min(40, Math.hypot(dx, dy));
+          const ang = Math.atan2(dy, dx);
+          joy.dx = Math.cos(ang) * (dist / 40);
+          joy.dy = Math.sin(ang) * (dist / 40);
+          myAngle = ang;
+          joyKnob.style.transform = `translate(${joy.dx * 35}px, ${joy.dy * 35}px)`;
+        }
+      }
+    });
+
+    joyWrap.addEventListener('touchend', () => {
+      joy.active = false;
+      joy.dx = 0; joy.dy = 0;
+      joyKnob.style.transform = 'translate(0,0)';
+    });
+
+    // Botón de disparo táctil
+    const fireBtn = document.getElementById('fireBtn');
+    fireBtn.addEventListener('touchstart', (e) => { e.preventDefault(); firing = true; });
+    fireBtn.addEventListener('touchend', () => { firing = false; });
+
+    // Teclado + Mouse (por si alguien entra desde PC)
+    const keys = {};
+    window.addEventListener('keydown', (e) => keys[e.key.toLowerCase()] = true);
+    window.addEventListener('keyup', (e) => keys[e.key.toLowerCase()] = false);
+    window.addEventListener('mousemove', (e) => {
+      if (!joy.active) myAngle = Math.atan2(e.clientY - canvas.height / 2, e.clientX - canvas.width / 2);
+    });
+    window.addEventListener('mousedown', () => firing = true);
+    window.addEventListener('mouseup', () => firing = false);
+
+    function loop() {
+      const me = players[myId];
+      if (me && me.alive) {
+        let vx = joy.dx, vy = joy.dy;
+        if (keys['w'] || keys['arrowup']) vy -= 1;
+        if (keys['s'] || keys['arrowdown']) vy += 1;
+        if (keys['a'] || keys['arrowleft']) vx -= 1;
+        if (keys['d'] || keys['arrowright']) vx += 1;
+
+        if (vx !== 0 || vy !== 0) {
+          const speed = 5.2;
+          myX = Math.max(20, Math.min(mapSize - 20, myX + vx * speed));
+          myY = Math.max(20, Math.min(mapSize - 20, myY + vy * speed));
+        }
+
+        socket.emit('move', { x: myX, y: myY, angle: myAngle });
+
+        if (firing && Date.now() - lastShot > 180) {
+          lastShot = Date.now();
+          socket.emit('shoot', { angle: myAngle });
+        }
+
+        camX += (myX - camX) * 0.15;
+        camY += (myY - camY) * 0.15;
+      }
+
+      // Dibujar mapa
+      ctx.fillStyle = '#14532d';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.save();
+      ctx.translate(canvas.width / 2 - camX, canvas.height / 2 - camY);
+
+      // Cuadrícula de referencia
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i <= mapSize; i += 100) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, mapSize); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(mapSize, i); ctx.stroke();
+      }
+
+      // Zona segura
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(safeZone.x, safeZone.y, safeZone.r, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Balas
+      ctx.fillStyle = '#fde047';
+      for (const b of bullets) {
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Jugadores reales
+      for (const id in players) {
+        const p = players[id];
+        if (!p.alive) continue;
+
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.angle);
+
+        // Arma
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(10, -4, 18, 8);
+
+        // Cuerpo
+        ctx.fillStyle = id === myId ? '#22c55e' : p.color;
+        ctx.beginPath();
+        ctx.arc(0, 0, 16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.restore();
+
+        // Nombre encima
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(p.name, p.x, p.y - 24);
+      }
+
+      ctx.restore();
+      requestAnimationFrame(loop);
+    }
+    loop();
+  </script>
+</body>
+</html>
